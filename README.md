@@ -22,6 +22,33 @@ C++20, no dependencies beyond the C++ standard library and Linux SocketCAN. It c
 | Journal | Append-only segments with a CRC on every record, synced in batches. After a power cut, recovery keeps every complete record and truncates the torn tail. The acknowledged position is a separate file, replaced atomically (tmp + fsync + rename + fsync of the directory). A size cap drops acknowledged segments first, and counts any unacknowledged loss |
 | Delivery | `SyncSession`: batches after the last acknowledged record. After a disconnect or a reboot, delivery restarts from the durable cursor: the phone may see a record twice (it de-duplicates by sequence number) but never misses one |
 
+### Data path
+
+What `Logger::feed()` does with each frame:
+
+```mermaid
+flowchart TD
+    CAN["SocketCAN (live)"] --> FEED["Logger::feed"]
+    LOG["candump log (replay)"] --> FEED
+    FEED --> TPQ{"TP.CM or TP.DT?"}
+    TPQ -->|"yes"| TP["TpReassembler"]
+    TP -->|"complete message, wanted PGN"| STATE["VehicleState"]
+    TP -->|"complete message, wanted PGN<br/>(not throttled)"| J[("Journal<br/>CRC per record")]
+    TPQ -->|"no"| PGN{"wanted PGN?"}
+    PGN -->|"no"| IGN["ignored"]
+    PGN -->|"yes"| STATE
+    PGN -->|"yes"| THR{"Throttle admits?"}
+    THR -->|"yes"| J
+    THR -->|"no"| DROP["counted as throttled"]
+    STATE --> JSON["JSON state on exit"]
+    J --> DUMP["j1939log dump"]
+    J -.-> SYNC["SyncSession: batches + ack"]
+    SYNC -.-> TRANSPORT["transport (not in this repo)"]
+```
+
+Dotted: library code covered by unit tests that `j1939log` does not call. The same applies to `choose_bitrate()` and
+`RequestGate`: the CLI only receives, and you set the bitrate and listen-only mode with `ip link`.
+
 ### The power-cut test
 
 `Journal.PowerCutAtEveryByte` writes 12 records, then for **every byte offset** of the segment file builds a copy cut at that offset and reopens it. Recovery must return exactly the records that were complete before the cut, and a new append must follow with the next sequence number. A second test flips a byte inside the last record (a partly written flash page) and checks it is dropped by the CRC.
